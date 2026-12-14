@@ -17,7 +17,10 @@ def migrate(connection):
 
 
 async def online():
-    engine = create_async_engine(get_settings().async_database_url)
+    engine = create_async_engine(
+        get_settings().async_database_url,
+        connect_args={"prepared_statement_cache_size": 0},
+    )
     async with engine.connect() as connection:
         await connection.run_sync(migrate)
     await engine.dispose()

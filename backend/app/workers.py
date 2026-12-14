@@ -760,7 +760,102 @@ async def initialize_worker(store: Store, role: str, attempts: int = 60, delay: 
         raise RuntimeError("DATABASE_OR_MIGRATIONS_UNAVAILABLE")
 
 
-async def main(role: str) -> None:
+async def run_bounded_market_data(store: Store, settings: Settings, batch_size: int) -> None:
+    if settings.data_mode == "demo":
+        markets = demo_markets()[:batch_size]
+        for market in markets:
+            await store.save_market(market)
+        await store.save_books(demo_books(markets, 0))
+        await rematch_all(store)
+        for venue in Venue:
+            await store.health(
+                venue,
+                feed="synthetic_demo",
+                discovery="bounded_batch",
+                last_book=now().isoformat(),
+                last_discovery=now().isoformat(),
+                reconnects=0,
+            )
+        return
+
+    async with httpx.AsyncClient(follow_redirects=False) as http:
+        transport = PublicHTTP(http, settings.request_rate)
+        clients: list[VenueClient] = [
+            KalshiClient(transport, settings),
+            USClient(transport, settings),
+            InternationalClient(transport),
+        ]
+        await run_discovery(store, clients)
+        if settings.btc_15m_enabled:
+            await run_bitcoin_discovery(
+                store,
+                [client for client in clients if isinstance(client, (KalshiClient, USClient))],
+            )
+        selected = [
+            market
+            for market in await store.markets()
+            if market.tradable
+            and market.status == "open"
+            and (market.bitcoin is None or now() < market.bitcoin.window_end)
+        ]
+        selected.sort(key=lambda market: market.id)
+        for client in clients:
+            markets = [market for market in selected if market.venue == client.venue][:batch_size]
+            for market in markets:
+                try:
+                    if instrument_mapping_issue(market):
+                        continue
+                    await store.save_books(await client.get_orderbooks(market))
+                except (VenueError, ValueError, KeyError, OSError) as exc:
+                    code = exc.code if isinstance(exc, VenueError) else type(exc).__name__
+                    await store.health(
+                        client.venue,
+                        feed="bounded_rest_poll",
+                        discovery_error=code,
+                    )
+
+
+async def run_bounded_analysis(store: Store, settings: Settings) -> None:
+    from app.focused import coverage_tick
+    from app.shadow import shadow_tick
+    from app.validation import validation_tick
+
+    await coverage_tick(store)
+    await validation_tick(store)
+    await shadow_tick(store)
+    await analysis_tick(store, process_paper=False)
+    await paper_tick(store)
+
+
+async def run_once_role(role: str, store: Store, settings: Settings, batch_size: int) -> None:
+    owner = uuid4().hex
+    acquired = False
+    for _ in range(240):
+        if await store.heartbeat(role, owner, acquire=True):
+            acquired = True
+            break
+        await asyncio.sleep(1)
+    if not acquired:
+        raise RuntimeError("WORKER_LEASE_ACQUISITION_TIMEOUT")
+    try:
+        if role == "market-data":
+            await run_bounded_market_data(store, settings, batch_size)
+        elif role == "analysis":
+            await run_bounded_analysis(store, settings)
+        elif role == "maintenance":
+            await maintenance_tick(store)
+        else:
+            raise ValueError("UNKNOWN_WORKER_ROLE")
+    finally:
+        await store.release(role, owner)
+
+
+async def main(
+    role: str,
+    once: bool = False,
+    batch_size: int = 80,
+    timeout_seconds: int = 240,
+) -> None:
     configure_logging()
     settings = get_settings()
     engine, sessions = create_database(settings)
@@ -768,6 +863,12 @@ async def main(role: str) -> None:
     tasks: list[asyncio.Task[None]] = []
     try:
         await initialize_worker(store, role)
+        if once:
+            roles = ["market-data", "analysis", "maintenance"] if role == "all" else [role]
+            async with asyncio.timeout(timeout_seconds):
+                for item in roles:
+                    await run_once_role(item, store, settings, batch_size)
+            return
         roles = ["market-data", "analysis", "maintenance"] if role == "all" else [role]
         tasks = [asyncio.create_task(role_runner(item, store, settings)) for item in roles]
         await asyncio.gather(*tasks)
@@ -781,4 +882,19 @@ async def main(role: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("role", choices=["market-data", "analysis", "maintenance", "all"])
-    asyncio.run(main(parser.parse_args().role))
+    parser.add_argument("--once", action="store_true")
+    parser.add_argument("--batch-size", type=int, default=80)
+    parser.add_argument("--timeout-seconds", type=int, default=240)
+    arguments = parser.parse_args()
+    if arguments.batch_size < 1 or arguments.batch_size > 500:
+        parser.error("--batch-size must be between 1 and 500")
+    if arguments.timeout_seconds < 1:
+        parser.error("--timeout-seconds must be positive")
+    asyncio.run(
+        main(
+            arguments.role,
+            once=arguments.once,
+            batch_size=arguments.batch_size,
+            timeout_seconds=arguments.timeout_seconds,
+        )
+    )

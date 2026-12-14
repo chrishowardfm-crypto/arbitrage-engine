@@ -1,0 +1,4 @@
+project_id = "arbitrage-engine"
+
+[functions.api]
+verify_jwt = false

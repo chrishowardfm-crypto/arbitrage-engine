@@ -253,6 +253,7 @@ def create_database(settings: Settings) -> tuple[AsyncEngine, async_sessionmaker
             pool_recycle=300,
             connect_args={
                 "command_timeout": 60,
+                "prepared_statement_cache_size": 0,
                 "server_settings": {
                     "application_name": (
                         f"arbitrage:{settings.data_mode}:{settings.build_version[:12]}"

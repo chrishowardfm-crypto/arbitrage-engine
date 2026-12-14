@@ -97,7 +97,7 @@ export function App() {
   const [showLogin, setShowLogin] = useState(false);
   const [password, setPassword] = useState("");
   const [loginError, setLoginError] = useState<Error | null>(null);
-  const [connection, setConnection] = useState("connecting");
+  const [connection, setConnection] = useState("polling");
   const [busy, setBusy] = useState(false);
   const [reviewMatch, setReviewMatch] = useState<string | null>(null);
   const config = useData("/system/configuration", configSchema);
@@ -105,19 +105,13 @@ export function App() {
   const client = useQueryClient();
   const csrf = session.data?.csrf;
   useEffect(() => {
-    const stream = new EventSource("/api/v1/stream");
-    stream.onopen = () => setConnection("connected");
-    stream.onerror = () => setConnection("reconnecting");
-    stream.addEventListener("update", () => {
-      setConnection("connected");
+    const interval = window.setInterval(() => {
+      setConnection("polling");
       void client.invalidateQueries({
         predicate: (q) => !String(q.queryKey[0]).startsWith("/auth"),
       });
-    });
-    stream.addEventListener("auth_required", () =>
-      setConnection("authentication required"),
-    );
-    return () => stream.close();
+    }, 5000);
+    return () => window.clearInterval(interval);
   }, [client, session.data?.authenticated]);
   async function signIn(event: React.FormEvent) {
     event.preventDefault();
