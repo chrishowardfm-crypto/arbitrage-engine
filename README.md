@@ -227,6 +227,15 @@ OpenAPI: `/docs`; readiness: `/health/ready`; liveness: `/health/live`.
 Production data endpoints require login by default. Deployment smoke authentication
 uses `ARB_SMOKE_PASSWORD` from the operator environment, never a command-line flag.
 
+## Free serverless hosting
+
+The browser-deployable free-hosting path uses GitHub Actions every five minutes,
+Supabase Free PostgreSQL and Edge Functions, and Cloudflare Pages. It is
+paper-only and must not enable live trading.
+
+See [free hosting deployment instructions](docs/deployment-free-hosting.md).
+The dashboard uses scheduled polling and does not claim continuous SSE streaming.
+
 ## Render
 
 Import `render.yaml` after explicitly committing/pushing your reviewed changes.

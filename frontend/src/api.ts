@@ -10,14 +10,23 @@ export class ApiError extends Error {
   }
 }
 
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(
+  /\/$/,
+  "",
+);
+
+export function apiUrl(path: string) {
+  return `${API_BASE_URL}/api/v1${path}`;
+}
+
 export async function api<T extends z.ZodType>(
   path: string,
   schema: T,
   options: RequestInit = {},
 ): Promise<z.infer<T>> {
-  const response = await fetch(`/api/v1${path}`, {
+  const response = await fetch(apiUrl(path), {
     ...options,
-    credentials: "same-origin",
+    credentials: "include",
     headers: { "Content-Type": "application/json", ...options.headers },
   });
   const payload: unknown = await response.json();
